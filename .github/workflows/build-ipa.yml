@@ -1,0 +1,60 @@
+name: Build Orbit IPA
+on: workflow_dispatch
+
+jobs:
+  ipa:
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - name: Get the source
+        run: |
+          git clone https://git.opengrind.org/open-grind/open-grind.git app
+          cd app
+          git checkout ec1ad42ee36551af0b800b62afccaf0a8f7e2692
+          git submodule update --init --recursive
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Rename to Orbit
+        working-directory: app
+        run: |
+          cat > ../rebrand.py <<'PY'
+          import re, glob, pathlib
+          keep = re.compile(r'Open Grind(?=’s (child safety|server)| (website|source code|announcements|discussion|Google OAuth|reCAPTCHA|FCM|Notifications))')
+          files = glob.glob('src/lib/i18n/locales/*/*.json') + ['src-tauri/src/native_strings/catalogs.json']
+          for f in files:
+              p = pathlib.Path(f)
+              s = keep.sub('\x00', p.read_text(encoding='utf-8'))
+              p.write_text(s.replace('Open Grind', 'Orbit').replace('\x00', 'Open Grind'), encoding='utf-8')
+          c = pathlib.Path('src/layout.css')
+          c.write_text(c.read_text().replace('oklch(86.521% 0.17664 90.372)', 'oklch(89% 0.11 165)').replace('oklch(0.421 0.095 57.708)', 'oklch(0.3 0.05 165)'))
+          p = pathlib.Path('src/routes/onboarding/+page.svelte')
+          p.write_text(p.read_text().replace('\t\t\t\tOpen Grind', '\t\t\t\tOrbit'))
+          PY
+          python3 ../rebrand.py
+
+      - name: Install tools
+        working-directory: app
+        run: |
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          bun install --frozen-lockfile
+          bun run gen:i18n
+          rustup show
+
+      - name: Build
+        working-directory: app
+        run: bun tauri ios build --no-sign --archive-only --ci
+
+      - name: Package IPA
+        working-directory: app/src-tauri/gen/apple/build
+        run: |
+          mkdir Payload
+          ditto open-grind_iOS.xcarchive/Products/Applications/*.app Payload/Orbit.app
+          rm -rf Payload/Orbit.app/PlugIns
+          plutil -replace CFBundleDisplayName -string Orbit Payload/Orbit.app/Info.plist
+          zip -qry "$GITHUB_WORKSPACE/Orbit.ipa" Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Orbit-ipa
+          path: Orbit.ipa
